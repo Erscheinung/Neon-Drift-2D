@@ -4,19 +4,23 @@
 // Renders a crisp animated cyberpunk skyline onto #skyline-canvas: a deep
 // indigo sky with moon, clouds and stars; three parallax building layers
 // (far / mid / near) of procedurally generated skyscrapers with lit window
-// grids and neon roof edges; a rippling water reflection along the bottom;
+// grids and neon roof edges (static parts cached per layer); a rippling water reflection along the bottom;
 // and a readability overlay dimming the vertical gameplay band. Self-contained:
 // owns its canvas, its rAF loop, and all geometry (generated once, redrawn
 // cheaply each frame). No three.js. Ambient — never reads game state.
 // ============================================================
-
-import { districtBlend } from './progression.mjs';
 
 import {
   createAmbientState,
   updateCrows, drawCrows,
   updateWind, drawWind,
 } from './ambient.js';
+import {
+  createMood, setMoodTarget, updateMood, rgbCss,
+  decorateBuilding, drawSign,
+  createCityLife, updateCityLife, pulseBoost,
+  drawSearchlights, drawSkyTraffic, drawMaglev,
+} from './city-life.js';
 
 // --- Neon palette -------------------------------------------------------
 const NEON = {
@@ -28,11 +32,11 @@ const NEON = {
   amber: '#ffb020',
 };
 
-// Sky stops (top -> horizon) plus the magenta horizon glow band.
-const SKY_TOP = '#0a0420';
-const SKY_MID = '#2a0a3a';
-const SKY_HORIZON = '#3a1050';
-const HORIZON_GLOW = '#c0208a';
+// Sky stops + horizon glow now come from the active mood (city-life.js MOODS).
+
+// Backdrop frame cap, and the margin that keeps edge glow inside a layer cache.
+const FRAME_MS = 1000 / 60;
+const CACHE_PAD = 12;
 
 // Water occupies the bottom fraction of the viewport.
 const WATER_FRACTION = 0.22;
@@ -162,7 +166,10 @@ function makeBuilding(cfg, x, skyHeight) {
     };
   }
 
-  return { x, w, h, top, accent, shape, step, antenna, windows, winSize };
+  const flickering = windows.filter((win) => win.flicker);
+  const building = { x, w, h, top, accent, shape, step, antenna, windows, flickering, winSize };
+  decorateBuilding(building, cfg); // optional neon blade sign (city-life.js)
+  return building;
 }
 
 // Fill an infinite strip so it comfortably overflows the viewport (for wrap).
@@ -221,16 +228,11 @@ function generateSky(viewW, viewH) {
 // ========================================================================
 // Main entry point.
 // ========================================================================
-export function initSkyline(getSeconds = () => 0) {
+export function initSkyline() {
   const canvas = document.getElementById('skyline-canvas');
-  if (!canvas) return;
-  let ctx = canvas.getContext('2d');
-  const output = ctx;
-  let sceneBuffer;
-  let districtLayers = [];
-  let allLayers = [];
-  let district = 0;
-  if (!ctx) return;
+  if (!canvas) return null;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
 
   let dpr = 1;
   let viewW = 0;
@@ -240,6 +242,11 @@ export function initSkyline(getSeconds = () => 0) {
   let layers = [];
   let sky = null;
   let ambient = null;
+  let life = null;
+  let beacons = [];
+  const surfaces = []; // one cached strip per layer
+  const mood = createMood();
+  let moodColors = mood.colors;
 
   function resize() {
     dpr = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -253,45 +260,29 @@ export function initSkyline(getSeconds = () => 0) {
 
     waterTop = viewH * (1 - WATER_FRACTION);
     skyHeight = waterTop; // buildings stand on the waterline
-    // A is the original configuration, untouched. B/C inherit its same architecture grammar.
-    districtLayers = [0, 1, 2].map(kind => LAYERS.map(cfg => generateLayer(kind === 0 ? cfg : {
-      ...cfg,
-      accents: kind === 1 ? [NEON.cyan, NEON.teal, NEON.purple] : [NEON.purple, NEON.magenta, NEON.amber],
-      widthRange: cfg.widthRange.map(v => Math.round(v * (kind === 1 ? 1.2 : 1.4))),
-      heightRange: cfg.heightRange.map(v => v * (kind === 1 ? .9 : 1.08)),
-      gap: kind === 2 ? [10, 22] : cfg.gap,
-    }, viewW, skyHeight)));
-    allLayers = districtLayers.flat();
-    layers = districtLayers[0];
-    sceneBuffer = document.createElement('canvas');
-    sceneBuffer.width = canvas.width; sceneBuffer.height = canvas.height;
+    layers = LAYERS.map((cfg) => generateLayer(cfg, viewW, skyHeight));
+    layers.forEach(buildCache);
+    beacons = [makeBeacon(1.5, 0), makeBeacon(2.5, 6)];
     sky = generateSky(viewW, viewH);
     ambient = createAmbientState(viewW, viewH);
-    // Warm bounded sprite caches at resize, never on a district transition.
-    ctx = sceneBuffer.getContext('2d');
-    for (district=1; district<3; district++) {
-      for (const layer of districtLayers[district]) {
-        for (const b of layer.buildings) drawBuilding(b, 0, layer.cfg, 0);
-      }
-    }
-    district=0;ctx=output;
+    life = createCityLife(viewW, viewH, skyHeight);
   }
 
   // --- Drawing routines -------------------------------------------------
 
   function drawSky() {
     const g = ctx.createLinearGradient(0, 0, 0, skyHeight);
-    g.addColorStop(0, district === 0 ? SKY_TOP : district === 1 ? '#030e20' : '#10051c');
-    g.addColorStop(0.55, district === 0 ? SKY_MID : district === 1 ? '#132d42' : '#321034');
-    g.addColorStop(1, district === 0 ? SKY_HORIZON : district === 1 ? '#285062' : '#512344');
+    g.addColorStop(0, rgbCss(moodColors.top));
+    g.addColorStop(0.55, rgbCss(moodColors.mid));
+    g.addColorStop(1, rgbCss(moodColors.horizon));
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, viewW, skyHeight);
 
     // Magenta horizon glow band just above the waterline.
     const bandH = skyHeight * 0.28;
     const hg = ctx.createLinearGradient(0, skyHeight - bandH, 0, skyHeight);
-    hg.addColorStop(0, rgba(HORIZON_GLOW, 0));
-    hg.addColorStop(1, rgba(HORIZON_GLOW, 0.5));
+    hg.addColorStop(0, rgbCss(moodColors.glow, 0));
+    hg.addColorStop(1, rgbCss(moodColors.glow, 0.5));
     ctx.fillStyle = hg;
     ctx.fillRect(0, skyHeight - bandH, viewW, bandH);
   }
@@ -340,148 +331,144 @@ export function initSkyline(getSeconds = () => 0) {
     }
   }
 
-  // Draw one building at an absolute x. Reused for both city + reflection
-  // (reflection flips via ctx transform before calling).
-  function drawBuildingBase(b, x, cfg, t) {
-    const body = desaturate('#0d0518', cfg.saturation < 1 ? 0.6 : 0.85);
+  // --- Layer caches -----------------------------------------------------
+  // Everything that never changes (silhouettes, glowing roof edges, steady
+  // windows, antenna masts) is painted once per resize into one strip canvas
+  // per layer. Frames then blit the strip and draw only the animated parts, so
+  // the costly shadowBlur never runs inside the frame loop.
+
+  function bodyColor(cfg) {
+    return desaturate('#0d0518', cfg.saturation < 1 ? 0.6 : 0.85);
+  }
+
+  function paintStatic(c, b, x, cfg) {
     // Silhouette body.
-    ctx.fillStyle = body;
-    ctx.fillRect(x, b.top, b.w, b.h);
+    c.fillStyle = bodyColor(cfg);
+    c.fillRect(x, b.top, b.w, b.h);
 
     // Stepped roof box.
     if (b.step) {
-      ctx.fillRect(x + b.step.dx, b.top - b.step.h, b.step.w, b.step.h);
+      c.fillRect(x + b.step.dx, b.top - b.step.h, b.step.w, b.step.h);
     }
 
     // Neon roof edge (top) + one side edge in the accent color.
-    const edge = desaturate(b.accent, cfg.saturation);
-    ctx.strokeStyle = rgba(b.accent, cfg.alpha);
-    ctx.lineWidth = cfg.detail >= 1 ? 2 : 1;
-    ctx.shadowColor = edge;
-    ctx.shadowBlur = cfg.detail >= 1 ? 8 : 3;
-    ctx.beginPath();
-    ctx.moveTo(x, b.top + b.h);
-    ctx.lineTo(x, b.top);
-    ctx.lineTo(x + b.w, b.top);
-    ctx.stroke();
-    ctx.shadowBlur = 0;
+    c.strokeStyle = rgba(b.accent, cfg.alpha);
+    c.lineWidth = cfg.detail >= 1 ? 2 : 1;
+    c.shadowColor = desaturate(b.accent, cfg.saturation);
+    c.shadowBlur = cfg.detail >= 1 ? 8 : 3;
+    c.beginPath();
+    c.moveTo(x, b.top + b.h);
+    c.lineTo(x, b.top);
+    c.lineTo(x + b.w, b.top);
+    c.stroke();
+    c.shadowBlur = 0;
 
-    // Windows.
-    const size = b.winSize;
+    // Steady windows (flickering ones are drawn live).
+    c.globalAlpha = cfg.alpha;
     for (const win of b.windows) {
-      let a = cfg.alpha;
-      if (win.flicker) {
-        const f = Math.sin(t * win.speed + win.phase);
-        if (f < -0.3) continue; // occasionally off
-        a *= 0.55 + 0.45 * f;
-      }
-      ctx.globalAlpha = Math.max(0, Math.min(1, a));
-      ctx.fillStyle = win.color;
-      ctx.fillRect(x + win.dx, b.top + win.dy, size, size);
+      if (win.off || win.flicker) continue;
+      c.fillStyle = win.color;
+      c.fillRect(x + win.dx, b.top + win.dy, b.winSize, b.winSize);
     }
-    ctx.globalAlpha = 1;
+    c.globalAlpha = 1;
 
-    // Antenna mast + pulsing beacon (near/mid only get the glow).
+    // Antenna mast.
     if (b.antenna) {
       const ax = x + b.antenna.dx;
-      const ayTop = b.top - b.antenna.height;
-      ctx.strokeStyle = rgba(b.accent, cfg.alpha * 0.8);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(ax, b.top);
-      ctx.lineTo(ax, ayTop);
-      ctx.stroke();
-      const pulse = 0.5 + 0.5 * Math.sin(t * 3 + b.antenna.phase);
-      ctx.fillStyle = rgba(NEON.pink, cfg.alpha * pulse);
-      if (cfg.detail >= 1) {
-        ctx.shadowColor = NEON.pink;
-        ctx.shadowBlur = 6 * pulse;
-      }
-      ctx.beginPath();
-      ctx.arc(ax, ayTop, cfg.detail >= 1 ? 2.5 : 1.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.shadowBlur = 0;
+      c.strokeStyle = rgba(b.accent, cfg.alpha * 0.8);
+      c.lineWidth = 1;
+      c.beginPath();
+      c.moveTo(ax, b.top);
+      c.lineTo(ax, b.top - b.antenna.height);
+      c.stroke();
     }
   }
 
-  function drawBuilding(b, x, cfg, t) {
-    if (district === 0) { drawBuildingBase(b, x, cfg, t); return; }
-    // Bake windows, glow, facade ribs and roof infrastructure once per building.
-    // The same sprite is reused in the reflected water pass.
-    const pad = 64;
-    if (!b.sprite) {
-      b.sprite = document.createElement('canvas');
-      b.spriteTop = Math.max(0, b.top - Math.max(b.step?.h || 0, b.antenna?.height || 0, 48) - 8);
-      b.sprite.width = Math.ceil(b.w + pad * 2);
-      b.sprite.height = Math.ceil(skyHeight - b.spriteTop + 8);
-      const previous = ctx;
-      ctx = b.sprite.getContext('2d'); ctx.translate(0,-b.spriteTop);
-      drawBuildingBase(b, pad, cfg, 0);
-      ctx.strokeStyle = rgba(b.accent, cfg.alpha * .65); ctx.lineWidth = 1;
-      ctx.beginPath();
-      if (district === 1) {
-        // Rooftop station canopies and facade conduits; always rooted in architecture.
-        const y = b.top - 12;
-        ctx.moveTo(pad, b.top);ctx.lineTo(pad + 8,y);ctx.lineTo(pad+b.w-8,y);ctx.lineTo(pad+b.w,b.top);
-        for(let i=1;i<5;i++) {const xx=pad+i*b.w/5;ctx.moveTo(xx,y);ctx.lineTo(xx,b.top);}
-        for(let i=1;i<3;i++) {const xx=pad+i*b.w/3;ctx.moveTo(xx,b.top+8);ctx.lineTo(xx,b.top+b.h);}
-      } else {
-        // Heavy industrial roof vaults, turbine housings and segmented cooling fins.
-        const r = Math.min(b.w*.32,38), cx=pad+b.w/2, cy=b.top;
-        ctx.moveTo(cx+r,cy);ctx.arc(cx,cy,r,Math.PI,Math.PI*2);
-        ctx.moveTo(cx+r-5,cy);ctx.arc(cx,cy,r-5,Math.PI,Math.PI*2);
-        for(let yy=b.top+12;yy<b.top+b.h;yy+=24) {ctx.moveTo(pad+3,yy);ctx.lineTo(pad+b.w-3,yy);}
-        ctx.moveTo(pad+b.w*.15,b.top);ctx.lineTo(pad+b.w*.15,b.top-26);ctx.lineTo(pad+b.w*.38,b.top-26);
-      }
-      ctx.stroke();ctx=previous;
-    }
-    ctx.drawImage(b.sprite,x-pad,b.spriteTop);
-  }
-
-  function drawInfrastructure(t) {
-    if (district === 0) return;
-    const mid=districtLayers[district][1];
-    const y=skyHeight*(district === 1 ? .5 : .38);
-    ctx.lineWidth=1;
-    if(district === 1) {
-      // Two continuous elevated lines with luminous carriage windows and slender pylons.
-      for(let tier=0;tier<2;tier++) {
-        const yy=y+tier*skyHeight*.17;
-        ctx.fillStyle='#0a1224';ctx.fillRect(0,yy,viewW,9);
-        ctx.strokeStyle='rgba(63,170,190,.35)';ctx.beginPath();ctx.moveTo(0,yy);ctx.lineTo(viewW,yy);ctx.stroke();
-        for(let x=-((mid.offset*1.3)%180);x<viewW;x+=180) {
-          ctx.fillStyle='#12172b';ctx.fillRect(x,yy,5,skyHeight-yy);
-          ctx.strokeStyle='rgba(83,116,166,.3)';ctx.beginPath();ctx.moveTo(x-40,yy);ctx.lineTo(x,yy+38);ctx.lineTo(x+40,yy);ctx.stroke();
-        }
-        const train=((t*(tier?-28:36))%(viewW+220)+viewW+220)%(viewW+220)-220;
-        ctx.fillStyle='#17233b';ctx.fillRect(train,yy-13,145,11);
-        ctx.fillStyle='rgba(99,224,232,.5)';for(let j=0;j<18;j++)ctx.fillRect(train+5+j*8,yy-10,4,3);
-      }
-    } else {
-      for(let x=-(mid.offset%360);x<viewW+180;x+=360) {
-        ctx.lineWidth=13;ctx.strokeStyle='#170e23';ctx.beginPath();ctx.moveTo(x-130,skyHeight);ctx.bezierCurveTo(x-130,skyHeight*.08,x+130,skyHeight*.08,x+130,skyHeight);ctx.stroke();
-        ctx.lineWidth=1;ctx.strokeStyle='rgba(156,68,155,.35)';ctx.stroke();
-        const cy=skyHeight*.38, r=45;
-        ctx.fillStyle='#100c20';ctx.beginPath();ctx.arc(x,cy,r,0,Math.PI*2);ctx.fill();ctx.stroke();
-        ctx.strokeStyle='rgba(114,108,186,.45)';ctx.beginPath();
-        for(let blade=0;blade<6;blade++){const a=t*.23+blade*Math.PI/3;ctx.moveTo(x+Math.cos(a)*8,cy+Math.sin(a)*8);ctx.lineTo(x+Math.cos(a+.3)*37,cy+Math.sin(a+.3)*37);}ctx.stroke();
-      }
-    }
-  }
-
-  // Draw a full parallax layer, wrapping buildings that scroll off the left.
-  function drawLayer(layer, t) {
+  function buildCache(layer, index) {
     const { cfg, buildings, stripWidth } = layer;
+    let top = skyHeight;
+    for (const b of buildings) {
+      const roof = Math.max(b.step ? b.step.h : 0, b.antenna ? b.antenna.height : 0);
+      top = Math.min(top, b.top - roof);
+    }
+    top = Math.floor(top - CACHE_PAD);
+    // Reuse canvases across resizes (mobile browsers are slow to free them).
+    const surface = surfaces[index] || (surfaces[index] = document.createElement('canvas'));
+    surface.width = Math.ceil((stripWidth + CACHE_PAD * 2) * dpr);
+    surface.height = Math.ceil((skyHeight - top) * dpr);
+    const c = surface.getContext('2d');
+    c.setTransform(dpr, 0, 0, dpr, CACHE_PAD * dpr, -top * dpr);
+    for (const b of buildings) paintStatic(c, b, b.x, cfg);
+    layer.cache = { surface, c, top, w: surface.width / dpr, h: surface.height / dpr };
+  }
+
+  // A steady window was switched on or off: repaint just that square.
+  function repaintWindow({ layer, b, win }) {
+    if (win.flicker) return;
+    const { c } = layer.cache;
+    const x = b.x + win.dx, y = b.top + win.dy;
+    c.fillStyle = bodyColor(layer.cfg);
+    c.fillRect(x, y, b.winSize, b.winSize);
+    if (win.off) return;
+    c.globalAlpha = layer.cfg.alpha;
+    c.fillStyle = win.color;
+    c.fillRect(x, y, b.winSize, b.winSize);
+    c.globalAlpha = 1;
+  }
+
+  // Pre-rendered antenna beacon (dot plus glow), faded by the pulse each frame.
+  function makeBeacon(radius, blur) {
+    const half = radius + blur + 2;
+    const surface = document.createElement('canvas');
+    surface.width = surface.height = Math.ceil(half * 2 * dpr);
+    const c = surface.getContext('2d');
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.fillStyle = NEON.pink;
+    c.shadowColor = NEON.pink;
+    c.shadowBlur = blur;
+    c.beginPath();
+    c.arc(half, half, radius, 0, Math.PI * 2);
+    c.fill();
+    return { surface, half };
+  }
+
+  // Animated parts of one building: flickering windows, beacon and sign.
+  function drawLive(b, x, cfg, t) {
+    for (const win of b.flickering) {
+      if (win.off) continue; // switched off by city-life window toggling
+      const f = Math.sin(t * win.speed + win.phase);
+      if (f < -0.3) continue; // occasionally off
+      ctx.globalAlpha = Math.max(0, Math.min(1, cfg.alpha * (0.55 + 0.45 * f)));
+      ctx.fillStyle = win.color;
+      ctx.fillRect(x + win.dx, b.top + win.dy, b.winSize, b.winSize);
+    }
+
+    if (b.antenna) {
+      const pulse = 0.5 + 0.5 * Math.sin(t * 3 + b.antenna.phase);
+      const { surface, half } = beacons[cfg.detail >= 1 ? 1 : 0];
+      ctx.globalAlpha = cfg.alpha * pulse;
+      ctx.drawImage(surface, x + b.antenna.dx - half, b.top - b.antenna.height - half, half * 2, half * 2);
+    }
     ctx.globalAlpha = 1;
+
+    if (b.sign) drawSign(ctx, b, x, cfg, t, pulseBoost(life, x));
+  }
+
+  // Draw a full parallax layer: two copies of the strip cover the wrap.
+  function drawLayer(layer, t) {
+    const { cfg, buildings, stripWidth, cache } = layer;
+    ctx.globalAlpha = 1;
+    for (let dx = -layer.offset; dx < viewW; dx += stripWidth) {
+      ctx.drawImage(cache.surface, dx - CACHE_PAD, cache.top, cache.w, cache.h);
+    }
     for (const b of buildings) {
       // Wrap: shift by whole strip widths so x lands in the visible range.
       let x = b.x - layer.offset;
       x = ((x % stripWidth) + stripWidth) % stripWidth;
       if (x > viewW) x -= stripWidth; // allow buildings straddling left edge
-      if (x + b.w < -cfg.widthRange[1] || x > viewW + cfg.widthRange[1]) continue;
-      drawBuilding(b, x, cfg, t);
+      if (x + b.w < 0 || x > viewW) continue;
+      drawLive(b, x, cfg, t);
     }
-    ctx.globalAlpha = 1;
   }
 
   // Water + reflection: mirror the near layer downward with wobble + scanlines.
@@ -499,19 +486,12 @@ export function initSkyline(getSeconds = () => 0) {
     ctx.beginPath();
     ctx.rect(0, waterTop, viewW, viewH - waterTop);
     ctx.clip();
-    ctx.globalAlpha = 0.32;
     // Flip vertically about the waterline.
     ctx.translate(0, waterTop * 2);
     ctx.scale(1, -1);
     const wobble = Math.sin(t * 1.5) * 3;
     ctx.translate(wobble, 0);
-    for (const b of near.buildings) {
-      let x = b.x - near.offset;
-      x = ((x % near.stripWidth) + near.stripWidth) % near.stripWidth;
-      if (x > viewW) x -= near.stripWidth;
-      if (x + b.w < 0 || x > viewW) continue;
-      drawBuilding(b, x, near.cfg, t);
-    }
+    drawLayer(near, t);
     ctx.restore();
 
     // Horizontal scanline breaks over the reflection to sell the ripple.
@@ -525,8 +505,8 @@ export function initSkyline(getSeconds = () => 0) {
 
     // Magenta sheen along the waterline.
     const sheen = ctx.createLinearGradient(0, waterTop - 4, 0, waterTop + 10);
-    sheen.addColorStop(0, rgba(HORIZON_GLOW, 0.4));
-    sheen.addColorStop(1, rgba(HORIZON_GLOW, 0));
+    sheen.addColorStop(0, rgbCss(moodColors.glow, 0.4));
+    sheen.addColorStop(1, rgbCss(moodColors.glow, 0));
     ctx.fillStyle = sheen;
     ctx.fillRect(0, waterTop - 4, viewW, 14);
   }
@@ -545,47 +525,54 @@ export function initSkyline(getSeconds = () => 0) {
 
   // --- Animation loop ---------------------------------------------------
   let last = performance.now();
+  let due = last;
 
   function frame(now) {
     requestAnimationFrame(frame);
     if (document.hidden) { last = now; return; }
-    // The decorative backdrop needs only 30 fps; reserve time for game input
-    // and foreground physics, which still update on every animation frame.
-    if (now - last < 1000 / 30) return;
+    // Render at up to 60 fps. The 2 ms tolerance matters: comparing the gap
+    // since the last render with an exact frame time skips on timer jitter and
+    // lands well below the target rate.
+    if (now < due - 2) return;
+    due = Math.max(due + FRAME_MS, now);
     let dt = (now - last) / 1000;
     last = now;
     if (dt > 0.1) dt = 0.1; // clamp after tab-switch / stalls
     const t = now / 1000;
 
     // Advance scroll + drift.
-    for (const layer of allLayers) {
+    for (const layer of layers) {
       layer.offset = (layer.offset + layer.cfg.speed * dt) % layer.stripWidth;
     }
     sky.moon.drift += dt * 1.5;
     for (const c of sky.clouds) c.x += c.speed * dt;
     updateCrows(ambient, dt, t, viewW, viewH);
     updateWind(ambient, dt, t, viewW, viewH);
+    moodColors = updateMood(mood, dt);
+    const toggled = updateCityLife(life, dt, t, layers);
+    if (toggled) repaintWindow(toggled);
 
-    const {weights}=districtBlend(getSeconds());
-    output.clearRect(0,0,viewW,viewH);
-    for(district=0;district<3;district++) {
-      if(weights[district] === 0) continue;
-      layers=districtLayers[district];
-      ctx=sceneBuffer.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);
-      ctx.clearRect(0,0,viewW,viewH);
-      drawSky();drawStars(t);drawMoon();drawClouds();
-      drawWind(ctx,ambient);drawCrows(ctx,ambient,t);
-      for(const layer of layers) drawLayer(layer,t);
-      drawInfrastructure(t);
-      drawWater(t);drawOverlay();
-      output.globalCompositeOperation='lighter';output.globalAlpha=weights[district];
-      output.drawImage(sceneBuffer,0,0,viewW,viewH);
-    }
-    output.globalAlpha=1;output.globalCompositeOperation='source-over';ctx=output;
+    ctx.clearRect(0, 0, viewW, viewH);
+    drawSky();
+    drawStars(t);
+    drawMoon();
+    drawSearchlights(ctx, life, moodColors, t);
+    drawClouds();
+    drawSkyTraffic(ctx, life, t);
+    drawWind(ctx, ambient);
+    drawCrows(ctx, ambient, t);
+    // Far layer, then the maglev, so mid/near buildings occlude the rail.
+    drawLayer(layers[0], t);
+    drawMaglev(ctx, life, moodColors);
+    for (let i = 1; i < layers.length; i++) drawLayer(layers[i], t);
+    drawWater(t);
+    drawOverlay();
 
   }
 
   resize();
   window.addEventListener('resize', resize);
   requestAnimationFrame(frame);
+  // Handle for the game: ease the sky toward a zone's mood (index into MOODS).
+  return { setMood: (index) => setMoodTarget(mood, index) };
 }

@@ -1,11 +1,10 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js';
 import audio from './audio.js';
 import { showLeaderboard, closeLeaderboard, fetchGlobalBest, setLeaderboardPlayAgainHandler, getPlayerName, setPlayerName } from './highscore.js';
-import { createRun, tickRun, recordLanding, districtBlend, DISTRICTS } from './progression.mjs';
-import { motionProfile, platformOffset } from './platform-motion.mjs';
-import { createDistricts } from './districts.js';
-const drawDistricts = createDistricts();
-drawDistricts(0, 0);
+import { createRun, tickRun, recordLanding } from './progression.mjs';
+import { motionProfile, motionLevel, platformOffset } from './platform-motion.mjs';
+import { initSkyline } from './skyline.js';
+import { addBikeDetails, spawnAfterimages, updateBikeFx } from './bike-fx.js';
 let run = createRun();
 let riderRecord = 0;
 try { riderRecord = Number(localStorage.getItem('neondrift_rider_seconds')) || 0; } catch {}
@@ -344,6 +343,19 @@ function buildPlatform(width) {
   group.userData.topGlow   = topGlowMesh.material;
   group.userData.railMat   = railMesh.material;
   group.userData.capMats   = capMats;
+
+  // Motion telegraph: faint vertical tracks at each end showing the travel
+  // range of a moving deck. Unit height (-1..1); updateWorld scales it to the
+  // amplitude and counter-offsets it so it stays fixed while the deck moves.
+  const trackGeo = new THREE.BufferGeometry();
+  trackGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+    -2.5, -1, 0.44, -2.5, 1, 0.44,
+     2.5, -1, 0.44,  2.5, 1, 0.44,
+  ], 3));
+  const track = new THREE.LineSegments(trackGeo, new THREE.LineBasicMaterial({ color: 0xc58cff, transparent: true, opacity: 0.5 }));
+  track.visible = false;
+  group.add(track);
+  group.userData.track = track;
   return group;
 }
 
@@ -443,6 +455,7 @@ scene.add(worldGroup);
 scene.add(bikeGroup);
 
 bikeGroup.position.x = BIKE_SCREEN_X;
+const bikeFx = addBikeDetails(bikeGroup, scene, makeGlowMaterial);
 
 // Platform pool
 const platformPool   = [];
@@ -524,7 +537,9 @@ for (let i = 0; i < SHARD_POOL_SIZE; i++) {
 
 // City skyline is a CSS backdrop (see index.html + skyline.js) rendered behind
 // the transparent canvas. Kick off its crossfade cycle.
-// District panoramas own the backdrop; do not run a second skyline render loop.
+// City skyline is a 2D canvas behind the transparent WebGL canvas. The
+// returned handle lets the game nudge its mood when the zone changes.
+const skyline = initSkyline();
 
 // Mid fog strips
 const fogStrips = [];
@@ -687,7 +702,7 @@ function acquirePlatform() {
   activePlatforms.push(p);
   p.active = true;
   p.hasObstacle = false;
-  p.motion = motionProfile(platformSerial++);
+  p.motion = motionProfile(platformSerial++, motionLevel(totalDistance));
   p.group.visible = true;
   return p;
 }
@@ -878,6 +893,7 @@ function updateWorld(delta) {
       physics.prevY += rise;
     }
     p.group.position.y = p.y;
+    telegraphMotion(p, offset);
     p.x -= move;
     p.group.position.x = p.x + p.width / 2;
     if (p.x + p.width < -15) {
@@ -943,6 +959,24 @@ function updateWorld(delta) {
   while (spawnCursorX < 30) {
     spawnPlatform();
   }
+}
+
+// Moving decks read before you jump: the end caps brighten toward the top of
+// each swing and a dim track shows the full travel range (fixed in world space).
+function telegraphMotion(p, offset) {
+  const ud = p.group.userData;
+  if (!ud || !ud.track) return;
+  const moving = !p.hasObstacle && p.motion && p.motion.enabled && p.motion.amplitude > 0;
+  ud.track.visible = moving;
+  if (!moving) {
+    for (const m of ud.capMats) m.uniforms.opacity.value = 0.9; // pooled default
+    return;
+  }
+  const amp = p.motion.amplitude;
+  ud.track.scale.y = amp + 0.2;
+  ud.track.position.y = -offset;
+  const lift = 0.5 + 0.5 * (offset / amp);                 // 0 at bottom, 1 at top
+  for (const m of ud.capMats) m.uniforms.opacity.value = 0.55 + 0.45 * lift;
 }
 
 // Initial terrain fill
@@ -1436,14 +1470,23 @@ const _colorB = new THREE.Color();
 function advanceZone() {
   colorState.phase = (colorState.phase + 1) % 3;
   colorState.t     = 0;
-  // District identity follows active play time; distance banners remain separate.
+  showZone(COLOR_PHASES[colorState.phase].zone);
+  skyline?.setMood(colorState.phase);
 }
 
 function updateColorCycle(delta) {
-  // Match foreground palette to the same seven-second district clock.
-  const district = districtBlend(run.seconds);
-  colorState.phase = district.phase;
-  colorState.t = district.weights[(district.phase + 1) % 3];
+  // Palette advances on distance so it tracks progress. The timer is a fallback
+  // that only fires if the player somehow stalls without covering ground.
+  if (gamePhase === 'PLAYING' && score.distance >= nextZoneDist) {
+    nextZoneDist += ZONE_DISTANCE;
+    advanceZone();
+  } else {
+    colorState.t += delta / COLOR_PHASE_DUR;
+    if (colorState.t >= 1) {
+      if (gamePhase === 'PLAYING') advanceZone();
+      else { colorState.phase = (colorState.phase + 1) % 3; colorState.t = 0; skyline?.setMood(colorState.phase); }
+    }
+  }
 
   const phaseA = COLOR_PHASES[colorState.phase];
   const phaseB = COLOR_PHASES[(colorState.phase + 1) % 3];
@@ -1537,12 +1580,15 @@ function updateMilestone(delta) {
 let comboEl = document.getElementById('combo-display');
 
 let lastHUDTime = -1;
+const elDistrict   = document.getElementById('district-name');
+const elRunTime    = document.getElementById('run-time');
+const elRunMessage = document.getElementById('run-message');
 function updateUI() {
   if (run.seconds >= lastHUDTime && run.seconds - lastHUDTime < .1) return;
   lastHUDTime = run.seconds;
-  document.getElementById('run-time').textContent = `${Math.floor(run.seconds)}s • ${run.streak}/3 FLIP LANDINGS`;
-  document.getElementById('district-name').textContent = DISTRICTS[districtBlend(run.seconds).phase];
-  document.getElementById('run-message').textContent = run.messageTime > 0 ? run.message : (riderRecord ? `RIDER RECORD: ${riderRecord}s` : 'LAND 3 FLIP JUMPS IN A ROW');
+  elRunTime.textContent = `${Math.floor(run.seconds)}s • ${run.streak}/3 FLIP LANDINGS`;
+  elDistrict.textContent = COLOR_PHASES[colorState.phase].zone;
+  elRunMessage.textContent = run.messageTime > 0 ? run.message : (riderRecord ? `RIDER RECORD: ${riderRecord}s` : 'LAND 3 FLIP JUMPS IN A ROW');
   elScore.textContent = Math.floor(score.points).toString().padStart(6, '0');
   elDist.textContent  = Math.floor(score.distance) + 'm';
   elMult.textContent  = 'x' + score.multiplier;
@@ -1653,6 +1699,7 @@ function triggerDeath() {
 }
 
 function resetWorld() {
+  for (const g of bikeFx.ghosts) g.mesh.visible = false;
   standingPlatform = null;
   platformSerial = 0;
   // Release all active platforms
@@ -1694,6 +1741,7 @@ function resetWorld() {
 
   colorState.phase = 0;
   colorState.t     = 0;
+  skyline?.setMood(0);
 
   nextMilestone  = MILESTONE_STEP;
   nextZoneDist   = ZONE_DISTANCE;
@@ -1776,6 +1824,7 @@ function update(delta) {
       physics.isGrounded   = false;
       physics.coyote       = COYOTE_TIME; // consume grace
       emitThrust();
+      spawnAfterimages(bikeFx, bikeGroup);
       triggerShake(0.08);
       audio.boost();
     }
@@ -1828,6 +1877,11 @@ function update(delta) {
     bikeGroup.rotation.z += (tiltAngle - bikeGroup.rotation.z) * 12 * delta;
   }
   bikeGroup.position.y = physics.y;
+  updateBikeFx(bikeFx, {
+    delta, t: performance.now() / 1000,
+    speed: scrollSpeed + physics.forwardBonus,
+    airTime: physics.isGrounded ? 0 : physics.airTime,
+  });
 
   // Landing shake scaled to impact speed
   if (physics.isGrounded && physics._landedThisFrame && physics._landImpact < -8) {
@@ -1846,7 +1900,6 @@ function gameLoop(timestamp) {
   lastTime       = timestamp;
   const delta    = Math.min(rawDelta, 0.1);
   update(delta);
-  drawDistricts(run.seconds, totalDistance);
   renderer.render(scene, camera);
 }
 

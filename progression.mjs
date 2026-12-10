@@ -1,4 +1,3 @@
-export const DISTRICTS = ['PRECISION SKYLINE', 'STORMLINE TRANSIT', 'REACTOR CANOPY'];
 export const MILESTONES = [30, 60, 120];
 export function createRun() { return { seconds: 0, streak: 0, bestStreak: 0, next: 0, message: '', messageTime: 0 }; }
 export function tickRun(run, delta, active) {
@@ -20,12 +19,4 @@ export function recordLanding(run, flips) {
     run.message = `${run.streak} FLIP LANDINGS IN A ROW`;
     run.messageTime = 3;
   }
-}
-export function districtBlend(seconds) {
-  const phase = Math.floor(seconds / 7) % 3;
-  const blend = Math.max(0, (seconds % 7 - 5) / 2);
-  const weights = [0, 0, 0];
-  weights[phase] = 1 - blend;
-  weights[(phase + 1) % 3] = blend;
-  return { phase, weights };
 }
