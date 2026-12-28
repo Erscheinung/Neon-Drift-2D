@@ -288,8 +288,11 @@ def run(k):
 if __name__ == '__main__':
     from concurrent.futures import ProcessPoolExecutor
     todo = [k for k in jobs if (not only or k in only) and all((src / d / f).exists() for d, f in needs.get(k, [(k, f'{k}.png')]))]
-    with ProcessPoolExecutor(4) as pool:   # one asset per process
-        for k, v in pool.map(run, todo):
-            meta.update(v)
-            print(k, json.dumps(v)[:300])
+    # One asset per process. Tricks are matched to the finished ship and the title borrows a finished blossom, so both wait.
+    late = ('tricks', 'title')
+    for batch in ([k for k in todo if k not in late], [k for k in todo if k in late]):
+        with ProcessPoolExecutor(4) as pool:
+            for k, v in pool.map(run, batch):
+                meta.update(v)
+                print(k, json.dumps(v)[:300])
     meta_path.write_text(json.dumps(meta, indent=1))

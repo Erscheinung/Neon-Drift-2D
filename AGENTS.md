@@ -15,7 +15,7 @@ What the owner cares about, learned the hard way:
 
 Checks before publishing: `node --test tests/*.test.mjs`; menu, play, fall and record book on desktop, portrait and landscape phone; reduced motion; frame rate at ×5. No real phone has been measured yet.
 
-`skyline.js`, `city-life.js`, `bike-fx.js` and `ambient.js` belong to the previous look. The game no longer loads them.
+The previous look's files (`skyline.js`, `city-life.js`, `bike-fx.js`, `ambient.js`) were removed on 2026-12-29; older notes and git history still mention them.
 
 The two checkouts share every game file except `highscore.js`, whose network half differs. The private one talks to `api/score.js`; the public one is offline by default. Port interface changes by hand.
 
