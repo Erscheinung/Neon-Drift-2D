@@ -75,197 +75,102 @@ function optimisticRows(rows, name, score) {
   return merged.slice(0, 10);
 }
 
+// ── Saving ───────────────────────────────────────────────────────────────────
+// A run is sent once, when it ends. Opening the board only shows it.
+let lastRun = { score: 0, saved: true };
+
+export function submitRun(score) {
+  lastRun = { score, saved: score <= 0 };
+  if (score > 0 && hasPlayerName()) sendRun();
+}
+
+function sendRun() {
+  if (lastRun.saved) return Promise.resolve();
+  lastRun.saved = true;
+  return submitScore(getPlayerName(), lastRun.score);
+}
+
 // ── UI ────────────────────────────────────────────────────────────────────────
-const MODAL_ID    = 'hs-modal';
-const LIST_ID     = 'hs-list';
-const NAME_INPUT  = 'hs-name-input';
-const SUBMIT_BTN  = 'hs-submit';
-const SKIP_BTN    = 'hs-skip';
-const PLAY_AGAIN_BTN = 'hs-play-again';
-
 let playAgainHandler = null;
+let openToken = 0;        // a slow refresh may only touch the board it was started for
+let returnFocus = null;
 
-// Bumped each time the leaderboard opens. Background refreshes carry the id they
-// were started under and only apply if it's still current, so a stale refetch
-// from a previous death can't overwrite a newer board.
-let openToken = 0;
-
-export function setLeaderboardPlayAgainHandler(handler) {
-  playAgainHandler = handler;
-}
-
-function buildModal() {
-  if (document.getElementById(MODAL_ID)) return;
-  const el = document.createElement('div');
-  el.id = MODAL_ID;
-  el.innerHTML = `
-    <div id="hs-inner">
-      <div id="hs-title">LEADERBOARD</div>
-      <div id="hs-new-score"></div>
-      <ol id="${LIST_ID}"></ol>
-      <div id="hs-enter">
-        <div id="hs-prompt">SAVE YOUR SCORE?</div>
-        <input id="${NAME_INPUT}" type="text" maxlength="20" placeholder="ENTER NAME" autocomplete="off" spellcheck="false" />
-        <div id="hs-buttons">
-          <button id="${SUBMIT_BTN}">SUBMIT</button>
-          <button id="${SKIP_BTN}">SKIP</button>
-        </div>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(el);
-
-  document.getElementById(SUBMIT_BTN).addEventListener('click', () => handleSubmit());
-  document.getElementById(SKIP_BTN).addEventListener('click', () => closeModal());
-  document.getElementById(NAME_INPUT).addEventListener('keydown', e => {
-    if (e.key === 'Enter') handleSubmit();
-    e.stopPropagation(); // prevent game input
-  });
-}
-
-function populateList(rows, highlightScore) {
-  const list = document.getElementById(LIST_ID);
-  populateListInto(list, rows, highlightScore);
-}
-
-function populateListInto(list, rows, highlightScore) {
-  if (!list) return;
-  if (!rows.length) {
-    list.innerHTML = '<li class="hs-empty">No scores yet — be first!</li>';
-    return;
-  }
-  list.innerHTML = rows.map((r, i) => {
-    const cls = r.score === highlightScore ? ' class="hs-highlight"' : '';
-    return `<li${cls}><span class="hs-rank">${i + 1}</span><span class="hs-name">${escHtml(r.name)}</span><span class="hs-pts">${r.score.toLocaleString()}</span></li>`;
-  }).join('');
-}
+export function setLeaderboardPlayAgainHandler(handler) { playAgainHandler = handler; }
+export function isLeaderboardOpen() { return !!document.getElementById('hs-modal')?.open; }
 
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
-function closeModal() {
-  const m = document.getElementById(MODAL_ID);
-  if (m) m.style.display = 'none';
+function build() {
+  let el = document.getElementById('hs-modal');
+  if (el) return el;
+  el = document.createElement('dialog');
+  el.id = 'hs-modal';
+  el.setAttribute('aria-labelledby', 'hs-title');
+  el.innerHTML = `
+    <h2 id="hs-title">Town record book</h2>
+    <ol id="hs-list"></ol>
+    <form id="hs-form">
+      <label for="hs-name-input" id="hs-label"></label>
+      <div class="row">
+        <input id="hs-name-input" type="text" maxlength="20" autocomplete="nickname" spellcheck="false">
+        <button type="submit" class="btn">Save</button>
+      </div>
+      <p id="hs-status" role="status"></p>
+    </form>
+    <div class="row"><button type="button" class="btn quiet" id="hs-close">Close</button><button type="button" class="btn" id="hs-play-again">Ride</button></div>`;
+  document.body.appendChild(el);
+  for (const ev of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'touchstart', 'mousedown']) el.addEventListener(ev, e => e.stopPropagation());
+  el.addEventListener('click', e => { if (e.target === el) closeLeaderboard(); });
+  // Space must mean "ride" again once the book is shut, not reopen the book.
+  el.addEventListener('close', () => {
+    const ride = document.getElementById('death-retry');
+    if (ride?.offsetParent) ride.focus({ preventScroll: true }); else returnFocus?.blur?.();
+  });
+  el.querySelector('#hs-close').addEventListener('click', closeLeaderboard);
+  el.querySelector('#hs-play-again').addEventListener('click', () => { closeLeaderboard(); playAgainHandler?.(); });
+  el.querySelector('#hs-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const name = el.querySelector('#hs-name-input').value.trim();
+    if (!name) { el.querySelector('#hs-name-input').focus(); return; }
+    setPlayerName(name);
+    const pending = !lastRun.saved, token = openToken;
+    paint(el, lastRun.score);
+    if (pending) { await sendRun(); await refresh(el, token); }
+  });
+  return el;
 }
 
-async function handleSubmit() {
-  const input = document.getElementById(NAME_INPUT);
-  const name = input ? input.value.trim() : '';
-  if (!name) { if (input) input.focus(); return; }
+function paint(el, score) {
+  const name = getPlayerName(), pending = !lastRun.saved && score > 0;
+  const rows = LEADERBOARD_API && score > 0 && name ? optimisticRows(lastRows, name, score) : lastRows;
+  el.querySelector('#hs-list').innerHTML = rows.length
+    ? rows.map((r, i) => `<li${score > 0 && r.score === score && r.name === name ? ' class="you"' : ''}><span>${i + 1}</span><b>${escHtml(r.name)}</b><span>${Number(r.score).toLocaleString()}</span></li>`).join('')
+    : `<li class="empty">${LEADERBOARD_API ? 'No records yet. The first page is yours.' : 'This copy of the town keeps no shared book. Your best run is saved on this device.'}</li>`;
+  el.querySelector('#hs-form').hidden = !LEADERBOARD_API;
+  el.querySelector('#hs-label').textContent = pending ? `Sign your run of ${score.toLocaleString()}` : 'Your name in the book';
+  el.querySelector('#hs-name-input').value = name;
+  el.querySelector('#hs-status').textContent = score > 0 && !pending ? `Your run of ${score.toLocaleString()} is in the book.` : '';
+}
 
-  setPlayerName(name);
-  const scoreVal = parseInt(document.getElementById('hs-new-score')?.dataset.score || '0');
-  const myToken = openToken;
-
-  // Show the saved state + board immediately; persist + reconcile in background.
-  const list = document.getElementById(LIST_ID);
-  populateListInto(list, optimisticRows(lastRows, name, scoreVal), scoreVal);
-
-  const enterEl = document.getElementById('hs-enter');
-  if (enterEl) {
-    enterEl.innerHTML = `
-      <div id="hs-saved">${LEADERBOARD_API ? 'SCORE SAVED' : 'LEADERBOARD OFFLINE'}</div>
-      <button id="${PLAY_AGAIN_BTN}" type="button">PLAY AGAIN</button>
-    `;
-    document.getElementById(PLAY_AGAIN_BTN).addEventListener('click', () => {
-      if (playAgainHandler) playAgainHandler();
-      else closeModal();
-    });
-  }
-
-  submitScore(name, scoreVal)
-    .then(() => new Promise(r => setTimeout(r, 800)))
-    .then(fetchTop10)
-    .then(rows => {
-      const modal = document.getElementById(MODAL_ID);
-      if (myToken === openToken && rows.length && modal && modal.style.display !== 'none') {
-        populateListInto(list, rows, scoreVal);
-      }
-    });
+async function refresh(el, token) {
+  const rows = await fetchTop10();
+  if (token === openToken && rows.length && el.open) paint(el, lastRun.score);
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
-export function closeLeaderboard() {
-  closeModal();
-}
+export function closeLeaderboard() { const el = document.getElementById('hs-modal'); if (el?.open) el.close(); }
 
 export async function fetchGlobalBest() {
   const rows = await fetchTop10();
   return rows.length ? rows[0] : null;
 }
 
-export async function showLeaderboard(currentScore) {
-  buildModal();
-  const myToken = ++openToken;
-
-  const modal = document.getElementById(MODAL_ID);
-  modal.style.display = 'flex';
-
-  const scoreEl = document.getElementById('hs-new-score');
-  if (scoreEl) {
-    scoreEl.textContent = currentScore.toLocaleString();
-    scoreEl.dataset.score = currentScore;
-  }
-
-  const enterEl = document.getElementById('hs-enter');
-  const listNode = document.getElementById(LIST_ID);
-
-  // Name already known: render the board instantly (player's row spliced in
-  // optimistically), fire the save in the background, then reconcile quietly.
-  // No blocking wait — avoids the visible "saving score" hang.
-  if (hasPlayerName()) {
-    const name = getPlayerName();
-    if (enterEl) {
-      enterEl.style.display = 'block';
-      enterEl.innerHTML = `
-        <div id="hs-saved">${LEADERBOARD_API ? 'SCORE SAVED' : 'LEADERBOARD OFFLINE'} · ${escHtml(name)}</div>
-        <button id="${PLAY_AGAIN_BTN}" type="button">PLAY AGAIN</button>
-      `;
-      document.getElementById(PLAY_AGAIN_BTN).addEventListener('click', () => {
-        if (playAgainHandler) playAgainHandler();
-        else closeModal();
-      });
-    }
-    populateListInto(listNode, optimisticRows(lastRows, name, currentScore), currentScore);
-
-    // Background: persist, wait for indexing, then refresh with authoritative rows.
-    submitScore(name, currentScore)
-      .then(() => new Promise(r => setTimeout(r, 800)))
-      .then(fetchTop10)
-      .then(rows => {
-        if (myToken === openToken && rows.length && modal.style.display !== 'none') {
-          populateListInto(listNode, rows, currentScore);
-        }
-      });
-    return;
-  }
-
-  // No saved name: fall back to the manual enter form.
-  if (enterEl) {
-    enterEl.style.display = 'block';
-    enterEl.innerHTML = `
-      <div id="hs-prompt">SAVE YOUR SCORE?</div>
-      <input id="${NAME_INPUT}" type="text" maxlength="20" placeholder="ENTER NAME" autocomplete="off" spellcheck="false" />
-      <div id="hs-buttons">
-        <button id="${SUBMIT_BTN}">SUBMIT</button>
-        <button id="${SKIP_BTN}">SKIP</button>
-      </div>
-    `;
-    document.getElementById(SUBMIT_BTN).addEventListener('click', () => handleSubmit());
-    document.getElementById(SKIP_BTN).addEventListener('click', () => closeModal());
-    document.getElementById(NAME_INPUT).addEventListener('keydown', e => {
-      if (e.key === 'Enter') handleSubmit();
-      e.stopPropagation();
-    });
-  }
-
-  const nameInput = document.getElementById(NAME_INPUT);
-  if (nameInput) {
-    nameInput.value = getPlayerName();
-    setTimeout(() => nameInput.focus(), 100);
-  }
-
-  const rows = await fetchTop10();
-  populateList(rows, currentScore);
+export function showLeaderboard(score = 0) {
+  const el = build(), token = ++openToken;
+  returnFocus = document.activeElement;
+  paint(el, score);
+  if (!el.open) el.showModal();
+  return refresh(el, token);
 }

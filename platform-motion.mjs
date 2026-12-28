@@ -1,25 +1,18 @@
 // ============================================================
-// PLATFORM MOTION: asynchronous vertical bobbing that ramps with distance.
-// ------------------------------------------------------------
-// Pure functions (no three.js, no Math.random) so they are unit-testable and
-// never consume the terrain RNG.
+// PLATFORM MOTION: roofs that rise and fall, more of them and further as you go.
+// Pure functions (no three.js, no Math.random), so they never touch the terrain RNG.
 //
-//   0 m .. MOTION_START_M        every platform is static (learn the basics)
-//   MOTION_START_M .. FULL       share of moving platforms, amplitude and
-//                                speed all ramp up with motionLevel()
-//   >= MOTION_FULL_M             ~70% move, up to ±0.6 units at <=1.1 rad/s
+//   0 m .. MOTION_START_M        every roof is still (learn the basics)
+//   MOTION_START_M .. FULL       share, travel and speed all ramp with motionLevel()
 //
-// Offsets are clamped to the game's PLATFORM_Y_MIN..MAX band, so a moving deck
-// never creates a jump taller than the existing worst case.
-//
-// TODO(you): try a "step" profile (hold, quick move, hold) for late game.
-// TODO(you): split levels into explicit bands (roadmap #9) if this feels linear.
+// A roof travels its whole amplitude: one that sits near the edge of the height
+// band is moved inward first, so the band and the tallest jump never grow.
 // ============================================================
 
-export const MOTION_START_M = 120;
-export const MOTION_FULL_M = 650;
-export const MAX_AMPLITUDE = 0.6;
-export const MAX_SPEED = 1.1; // rad/s
+export const MOTION_START_M = 70;
+export const MOTION_FULL_M = 560;
+export const MAX_AMPLITUDE = 1.0;
+export const MAX_SPEED = 1.5; // rad/s
 
 const hash = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 
@@ -35,15 +28,21 @@ export function motionProfile(index, level = 0) {
   const share = 0.3 + 0.4 * lv;                                  // 30% -> 70% moving
   return {
     enabled: lv > 0 && hash(index + 83) < share,
-    amplitude: 0.2 + hash(index) * (MAX_AMPLITUDE - 0.2) * (0.25 + 0.75 * lv), // 0.2 -> 0.6
-    speed: 0.5 + hash(index + 19) * (MAX_SPEED - 0.5) * (0.5 + 0.5 * lv),      // 0.5 -> 1.1
+    amplitude: 0.3 + (.25 + .75 * hash(index)) * (MAX_AMPLITUDE - 0.3) * (0.3 + 0.7 * lv),
+    speed: 0.7 + hash(index + 19) * (MAX_SPEED - 0.7) * (0.5 + 0.5 * lv),
     phase: hash(index + 47) * Math.PI * 2,
   };
+}
+
+// How far a roof travels each way, and how far its middle moves to make room.
+export function motionSpan(profile, baseY, minY, maxY) {
+  const travel = Math.min(profile.amplitude, (maxY - minY) / 2);
+  return { travel, shift: Math.max(minY + travel, Math.min(maxY - travel, baseY)) - baseY };
 }
 
 // Vertical offset at time `seconds`, kept inside [minY, maxY] around baseY.
 export function platformOffset(seconds, profile, baseY, minY, maxY) {
   if (!profile || !profile.enabled) return 0;
-  const amplitude = Math.min(profile.amplitude, Math.max(0, baseY - minY), Math.max(0, maxY - baseY));
-  return Math.sin(seconds * profile.speed + profile.phase) * amplitude;
+  const { travel, shift } = motionSpan(profile, baseY, minY, maxY);
+  return shift + Math.sin(seconds * profile.speed + profile.phase) * travel;
 }

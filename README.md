@@ -1,36 +1,51 @@
-# NEON DRIFT
+# Neon Drift
 
-A neon-city endless runner. Boost, glide, dive, flip, and chain landings for combos while a procedurally generated cyberpunk skyline scrolls past.
+You are the evening courier in a painted rooftop town. Hop, spin and land level on neon-lit roofs, and the town lights up behind you. One button, one more run.
 
 ### ▶ [Play it live](https://erscheinung.github.io/Neon-Drift-2D/)
 
-[![NEON DRIFT — play now](assets/screenshot.png)](https://erscheinung.github.io/Neon-Drift-2D/)
+[![The menu: a courier flips past the neon title above the rooftops](assets/screenshot.png)](https://erscheinung.github.io/Neon-Drift-2D/)
+
+| | |
+| --- | --- |
+| ![Riding the festival koi](assets/shots/koi.webp) | ![Grinding a string of lamps](assets/shots/wire.webp) |
+| ![Bouncing between sky lanterns at dusk](assets/shots/lantern.webp) | ![The feathered trail at five times](assets/shots/trail.webp) |
 
 ## Controls
 
-| Input | Action |
+Space bar, click or tap.
+
+| Input | What happens |
 | --- | --- |
-| Tap / Space | Boost |
-| Hold | Glide (reduced gravity) |
-| Release | Dive (harder fall) |
-| Flip + land | Combo multiplier |
+| Tap on a roof | Hop, with a spin |
+| Hold in the air | Glide and steady the scooter; the lift fades after half a second |
+| Let go | Dive and spin |
+| Tap beside a lantern | Bounce |
 
-Tap or press Space on the start screen to play. Enter a name/initials once and it persists locally.
+## How it plays
 
-## Features
+- **Land level** for a Perfect. Perfects build the multiplier up to ×5, light windows and grow the trail.
+- **Link tricks** between roofs. Lanterns, lamp wires, air hops and the koi each multiply your next landing.
+- **Pick upgrades** as you ride: jump for one, ride under for the other. They last for that run and come in a fixed order.
+- **It rides with you.** Speed, terrain and hazards follow how well you are doing. Roofs start to rise, fall and sink.
+- **Fair hazards.** A laser or drone only appears where a jump can clear it, and a test flies every allowed layout.
+- **Your sky.** A run starts at your local time of day, with tonight's moon, and rides on to sunrise.
+- **Your best run** is kept on your device. This public build has no global leaderboard until you connect one.
 
-- Procedurally generated, parallax neon skyline with lit window grids, water reflection, drifting sky, crows, and wind gusts.
-- Momentum platforming: boost / glide / dive with a fuel meter and coyote-time grace.
-- Flip-and-land combo scoring with escalating multipliers.
-- Collectible data shards, patrol/tracking drones, and blink/sweep laser hazards.
-- Distance-driven zone color cycling.
-- Local personal best; the public branch leaves the global leaderboard offline until a server-side API is configured.
+Reduced motion is respected: no shake, flicker or camera moves.
 
 ## Tech
 
-- [three.js](https://threejs.org/) for the WebGL foreground, rendered over a transparent canvas.
-- A separate 2D-canvas engine draws the procedural skyline behind it.
-- Plain browser JavaScript and ES modules; no build step.
+Plain browser JavaScript modules and [three.js](https://threejs.org/), with no build step. The art is painted and packed to WebP; shaders relight it for dusk, night and day. Rules live in small pure modules (`flow`, `spin`, `phrases`, `hazards`, `director`) with their own tests. Design notes are in [docs/midnight-paper-city.md](docs/midnight-paper-city.md).
+
+## Development
+
+```bash
+python3 -m http.server 8177      # then open http://localhost:8177
+node --test tests/*.test.mjs     # rules, routes and hazards
+```
+
+Add `?hour=18.5` to the address to preview a time of day.
 
 ## Branches
 
@@ -95,3 +110,8 @@ Serve the folder over HTTP so ES modules load correctly; do not open `index.html
 python3 -m http.server 8177
 # then open http://localhost:8177
 ```
+
+## Credits
+
+- Music: “staccato time” from the [80s song pack by Elektrobear](https://moonanagames.itch.io/80-songs-pack).
+- Type: [Josefin Sans](https://fonts.google.com/specimen/Josefin+Sans), under the SIL Open Font License.

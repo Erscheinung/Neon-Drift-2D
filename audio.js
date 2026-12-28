@@ -238,6 +238,64 @@ function crash() {
   osc.start(t); osc.stop(t + dur + 0.05);
 }
 
+// A Perfect climbs one step of a pentatonic scale per link in the chain, so a
+// good streak plays a tune. Soft bell: a sine with a quiet octave and a fifth.
+const SCALE = [0, 2, 4, 7, 9];
+function bell(freq, start, peak, decay) {
+  for (const [ratio, level] of [[1, 1], [2.01, 0.34], [3.0, 0.14]]) {
+    const osc = ctx.createOscillator(), g = ctx.createGain();
+    osc.type = 'sine'; osc.frequency.setValueAtTime(freq * ratio, start);
+    envelope(g, start, 0.006, peak * level, decay / ratio);
+    osc.connect(g); g.connect(master); osc.start(start); osc.stop(start + decay + 0.1);
+  }
+}
+function perfect(chain = 1) {
+  if (!playable()) return;
+  const n = Math.min(14, Math.max(0, chain - 1)), semis = SCALE[n % 5] + 12 * Math.floor(n / 5), root = 392 * 2 ** (semis / 12);
+  bell(root, ctx.currentTime, 0.26, 0.9); bell(root * 1.5, ctx.currentTime + 0.07, 0.12, 0.7);
+}
+
+// A plucked lantern: each one in a row rings a step higher.
+function lantern(n = 0) {
+  if (!playable()) return;
+  const semis = SCALE[n % 5] + 12 * Math.floor(Math.min(n, 9) / 5), root = 523.25 * 2 ** (semis / 12);
+  bell(root, ctx.currentTime, 0.2, 0.55); bell(root * 2, ctx.currentTime + 0.04, 0.07, 0.3);
+}
+// Pads singing along a lamp wire, one short scrape at a time.
+function grind(k = 0) {
+  if (!playable()) return;
+  const t = ctx.currentTime, src = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain();
+  src.buffer = noiseBuf; bp.type = 'bandpass'; bp.Q.value = 9; bp.frequency.setValueAtTime(2100 + (k % 4) * 320, t);
+  envelope(g, t, 0.01, 0.2, 0.09); src.connect(bp); bp.connect(g); g.connect(master); src.start(t, (k * .13) % .8); src.stop(t + 0.13);
+}
+// Paper and brass: something big has risen beside you, or something was chosen.
+function wonder() {
+  if (!playable()) return;
+  [196, 293.66, 392, 587.33].forEach((f, i) => bell(f, ctx.currentTime + i * 0.09, 0.13, 1.5));
+}
+function parasol() {
+  if (!playable()) return;
+  const t = ctx.currentTime, src = ctx.createBufferSource(), lp = ctx.createBiquadFilter(), g = ctx.createGain();
+  src.buffer = noiseBuf; lp.type = 'lowpass'; lp.frequency.setValueAtTime(900, t); lp.frequency.exponentialRampToValueAtTime(180, t + 0.22);
+  envelope(g, t, 0.006, 0.5, 0.2); src.connect(lp); lp.connect(g); g.connect(master); src.start(t); src.stop(t + 0.3);
+  [493.88, 392, 329.63].forEach((f, i) => bell(f, t + 0.12 + i * 0.16, 0.12, 0.9));
+}
+
+// Losing a multiplier: two soft falling notes. Noticeable, never scolding.
+function drop() {
+  if (!playable()) return;
+  bell(329.63, ctx.currentTime, 0.12, 0.35); bell(246.94, ctx.currentTime + 0.1, 0.12, 0.5);
+}
+
+// Air rushing past a hazard.
+function nearMiss() {
+  if (!playable()) return;
+  const t = ctx.currentTime, src = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain();
+  src.buffer = noiseBuf; bp.type = 'bandpass'; bp.Q.value = 1.6;
+  bp.frequency.setValueAtTime(2600, t); bp.frequency.exponentialRampToValueAtTime(500, t + 0.28);
+  envelope(g, t, 0.05, 0.3, 0.24); src.connect(bp); bp.connect(g); g.connect(master); src.start(t); src.stop(t + 0.34);
+}
+
 // Milestone sting — bright two-note fanfare (perfect fifth) with quick decay.
 function milestone() {
   if (!playable()) return;
@@ -309,6 +367,13 @@ const audio = {
   crash,
   milestone,
   pickup,
+  perfect,
+  drop,
+  nearMiss,
+  lantern,
+  grind,
+  wonder,
+  parasol,
   setMuted,
   isMuted,
 };

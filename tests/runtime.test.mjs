@@ -91,25 +91,32 @@ test('overlay press does not capture a pointer; outside release and blur clear h
   assert.equal(input.justPressed, false);
 });
 
-test('pooled platforms retain collision-aligned bounds and fixed end caps across reuse', () => {
+test('every roof draws its neon edge exactly as wide as the surface you can land on', () => {
+  const decks = readFileSync(new URL('../decks.js', import.meta.url), 'utf8');
   const context = {};
-  vm.runInNewContext(game.slice(game.indexOf('function resizePlatform('), game.indexOf('function buildShard()')), context);
-  const deck = { userData: {}, scale: { x: 1 } };
-  const caps = [-1, 1].map(endSign => ({ userData: { endSign }, position: { x: 0 }, scale: { x: 1 } }));
-  const group = { children: [deck, ...caps] };
-  for (const width of [12, 2.4, 8, 3.4, 5, 2.4]) {
-    context.resizePlatform(group, width);
-    assert.ok(Math.abs(5 * deck.scale.x - width) < 1e-10);
-    assert.equal(caps[0].position.x, -width / 2);
-    assert.equal(caps[1].position.x, width / 2);
-    assert.equal(caps[0].scale.x, 1);
-    assert.equal(group.children[0], deck);
+  const slice = decks.slice(decks.indexOf('  function resize(group'), decks.indexOf('  // Touchdown: the edge rings'));
+  vm.runInNewContext(`const TOP = .2, BEAM_H = .27, PX = 1 / 96, W = 2172, H = 724;
+    const houses = [[64, 98, 417, 240], [615, 98, 1497, 245], [1662, 98, 2117, 236]], beams = [[22, 84, 2150, 98]];
+    const DROP = .8, NEON_PX = 1 / 185, NW = 2172, NH = 724, rails = [[36, 195, 42, 64], [248, 407, 256, 272]], signs = [[31, 449, 225, 701], [303, 450, 513, 700]], NEON = [[1, 2], [3, 4]];
+    ${slice} globalThis.resize = resize;`, context);
+  const value = () => ({ value: { set(...v) { this.v = v; } } });
+  const part = () => ({ scale: { set(x, y) { this.x = x; this.y = y; } }, position: { set(x, y) { this.x = x; this.y = y; } }, material: { uniforms: { uRect: value(), uSize: value(), uWidth: {}, uHitT: {}, uSeed: {}, uFix: {}, uA: { value: { copy() {} } }, uB: { value: { copy() {} } } } } });
+  const group = { userData: { home: part(), beam: part(), rail: part(), sign: part(), track: { scale: {} } } };
+  for (const width of [12, 2.4, 8, 3.4, 5, 2.4]) for (let serial = 0; serial < 4; serial++) {
+    context.resize(group, width, serial);
+    const { home, beam, rail } = group.userData;
+    assert.equal(rail.material.uniforms.uWidth.value, width);
+    assert.ok(Math.abs(rail.position.y + .8 - .2) < 1e-9, 'the glass starts on the collision surface');
+    const cut = rail.material.uniforms.uRect.value.v; assert.ok(cut[0] >= 0 && cut[2] <= 1, 'tubing is cut from inside the painting');
+    assert.equal(beam.scale.x, width);
+    assert.ok(Math.abs(beam.position.y + beam.scale.y / 2 - .2) < 1e-9);
+    assert.ok(home.scale.x <= width, 'homes never stick out past the roof');
   }
 });
 
 test('moving decks carry grounded riders, leave airborne riders alone and keep hazards fixed', () => {
-  const p = {x:-4,width:5,y:1,baseY:1,surfaceY:1.2,motion:{},hasObstacle:false,group:{position:{x:0,y:1}}};
-  const context = { activePlatforms:[p], activeObstacles:[], activeShards:[], standingPlatform:p,
+  const p = {x:-4,width:5,y:1,baseY:1,surfaceY:1.2,motion:{},hasObstacle:false,sink:0,group:{position:{x:0,y:1}}};
+  const context = { drivePace:()=>8,director:{},owned:{},links:[],releasePlatform:()=>{},BIKE_SCREEN_X:-3,activeLanterns:[],badges:[],choice:null, activePlatforms:[p], activeObstacles:[], activeShards:[], standingPlatform:p,
     scrollSpeed:8,SCROLL_MAX:30,SCROLL_ACCEL:.05,totalDistance:0,spawnCursorX:100,
     PLATFORM_Y_MIN:-1,PLATFORM_Y_MAX:2.5,run:{seconds:14},
     physics:{y:1.5,prevY:1.5,isGrounded:true,forwardBonus:0},platformOffset:()=>.2 };
@@ -122,4 +129,6 @@ test('moving decks carry grounded riders, leave airborne riders alone and keep h
   assert.ok(Math.abs(context.physics.y-1.7)<1e-10,'jumping rider must not be dragged by deck');
   p.hasObstacle=true; context.updateWorld(1/60);
   assert.equal(p.y,p.baseY);
+  p.sinking=true; for (let i=0;i<120;i++) context.updateWorld(1/60);
+  assert.ok(Math.abs(p.y-(p.baseY-.95))<1e-10,'a sinking roof settles at its floor and never drops away');
 });

@@ -1,6 +1,27 @@
 # Neon Drift — future enhancement handoff
 
-## Status and scope
+## Current game: Midnight Paper City (published 2026-12-29)
+
+The owner played this build and approved publishing it. It replaced the wireframe look with a painted rooftop town and is now the baseline. **Where older notes below disagree with this section, this section wins.** Read `docs/midnight-paper-city.md` before changing anything.
+
+What the owner cares about, learned the hard way:
+
+- **One visual language.** Everything belongs to the painted town. Words and signs are neon script or cream Josefin Sans on soft shade. The owner rejected boxed menus, brass plaques, medallion icons and key captions as bolted on.
+- **Keep the courier and teal hover scooter.** Trails must be large, painted and varied, never a flat colour.
+- **It must not get boring or feel easy**, but every hazard must be avoidable. Do not loosen `hazards.mjs` without its test.
+- **No loot, random drops, currency or saved power.** Upgrades are fixed in order and last one run.
+- The glide fades on purpose. A long glide is what made the old game dull.
+- Show visual changes running on localhost before publishing, and publish only after explicit approval.
+
+Checks before publishing: `node --test tests/*.test.mjs`; menu, play, fall and record book on desktop, portrait and landscape phone; reduced motion; frame rate at ×5. No real phone has been measured yet.
+
+`skyline.js`, `city-life.js`, `bike-fx.js` and `ambient.js` belong to the previous look. The game no longer loads them.
+
+The two checkouts share every game file except `highscore.js`, whose network half differs. The private one talks to `api/score.js`; the public one is offline by default. Port interface changes by hand.
+
+---
+
+## Earlier handoff (history)
 
 The experimental implementation from the November 13, 2026 session was rejected and completely reverted. This commit contains documentation only. Keep the existing game intact. Do not treat approval of that experiment as approval to reimplement its mechanics.
 
